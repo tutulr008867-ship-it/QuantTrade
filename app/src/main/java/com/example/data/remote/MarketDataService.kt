@@ -69,6 +69,130 @@ class MarketDataService {
         )
     }
 
+    suspend fun fetchLatestLivePrice(instrument: Instrument): LiveTick? = withContext(Dispatchers.IO) {
+        runCatching {
+            val url =
+                "https://query1.finance.yahoo.com/v8/finance/chart/${instrument.yahooSymbol}" +
+                    "?interval=1m&range=1d"
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) QuantTrade/1.0")
+                .header("Accept", "application/json")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching null
+                val body = response.body?.string() ?: return@runCatching null
+                val root = JSONObject(body)
+                val resultArr = root.optJSONObject("chart")?.optJSONArray("result") ?: return@runCatching null
+                if (resultArr.length() == 0) return@runCatching null
+                val result = resultArr.getJSONObject(0)
+                val meta = result.optJSONObject("meta") ?: return@runCatching null
+                val price = meta.optDouble("regularMarketPrice", Double.NaN)
+                    .takeIf { !it.isNaN() && it > 0.0 } ?: return@runCatching null
+                val prevClose = meta.optDouble("chartPreviousClose", Double.NaN)
+                    .takeIf { !it.isNaN() && it > 0.0 }
+                val high = meta.optDouble("regularMarketDayHigh", Double.NaN)
+                    .takeIf { !it.isNaN() && it > 0.0 }
+                val low = meta.optDouble("regularMarketDayLow", Double.NaN)
+                    .takeIf { !it.isNaN() && it > 0.0 }
+                val change = prevClose?.let { price - it }
+                val changePct = if (prevClose != null && prevClose != 0.0) ((price - prevClose) / prevClose) * 100.0 else null
+                LiveTick(
+                    symbol = instrument.symbol,
+                    price = price,
+                    change = change,
+                    changePercent = changePct,
+                    high24h = high,
+                    low24h = low,
+                    timestampMillis = System.currentTimeMillis(),
+                    sourceLabel = "Yahoo Finance Live"
+                )
+            }
+        }.getOrNull()
+    }
+
+    suspend fun fetchBatchedYahooQuotes(
+        instruments: List<Instrument>,
+        existingQuotes: Map<String, MarketQuote>
+    ): Map<String, MarketQuote> = withContext(Dispatchers.IO) {
+        if (instruments.isEmpty()) return@withContext emptyMap()
+        val byYahoo = instruments.associateBy { it.yahooSymbol }
+        val symbolsParam = instruments.joinToString(",") { it.yahooSymbol }
+        val resultMap = mutableMapOf<String, MarketQuote>()
+
+        runCatching {
+            val url =
+                "https://query1.finance.yahoo.com/v8/finance/spark" +
+                    "?symbols=$symbolsParam&range=1d&interval=5m&indicators=close"
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) QuantTrade/1.0")
+                .header("Accept", "application/json")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching
+                val body = response.body?.string() ?: return@runCatching
+                val root = JSONObject(body)
+                val sparkObj = root.optJSONObject("spark") ?: return@runCatching
+                val results = sparkObj.optJSONArray("result") ?: return@runCatching
+
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    val yahooSym = item.optString("symbol")
+                    val inst = byYahoo[yahooSym] ?: continue
+                    val respArr = item.optJSONArray("response") ?: continue
+                    if (respArr.length() == 0) continue
+                    val resp = respArr.getJSONObject(0)
+                    val meta = resp.optJSONObject("meta")
+                    val closes = resp.optJSONObject("indicators")
+                        ?.optJSONArray("quote")
+                        ?.optJSONObject(0)
+                        ?.optJSONArray("close")
+
+                    val sparkPoints = ArrayList<Double>()
+                    if (closes != null) {
+                        for (j in 0 until closes.length()) {
+                            if (!closes.isNull(j)) {
+                                val v = closes.optDouble(j, Double.NaN)
+                                if (!v.isNaN() && v > 0.0) sparkPoints.add(v)
+                            }
+                        }
+                    }
+
+                    val price = meta?.optDouble("regularMarketPrice", Double.NaN)
+                        ?.takeIf { !it.isNaN() && it > 0.0 }
+                        ?: sparkPoints.lastOrNull()
+                        ?: continue
+                    val prevClose = meta?.optDouble("chartPreviousClose", Double.NaN)
+                        ?.takeIf { !it.isNaN() && it > 0.0 }
+                        ?: sparkPoints.firstOrNull()
+                        ?: price
+                    val change = price - prevClose
+                    val pct = if (prevClose != 0.0) (change / prevClose) * 100.0 else 0.0
+                    val existing = existingQuotes[inst.symbol]
+                    val high24h = max(existing?.high24h ?: price, sparkPoints.maxOrNull() ?: price)
+                    val low24h = min(existing?.low24h ?: price, sparkPoints.minOrNull() ?: price)
+
+                    resultMap[inst.symbol] = MarketQuote(
+                        symbol = inst.symbol,
+                        price = price,
+                        change = change,
+                        changePercent = pct,
+                        high24h = max(high24h, price),
+                        low24h = min(low24h, price),
+                        isLive = true,
+                        sourceLabel = "Yahoo Finance Live",
+                        sparkline = if (sparkPoints.isNotEmpty()) sparkPoints.takeLast(24) else existing?.sparkline ?: listOf(price),
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                }
+            }
+        }
+        resultMap
+    }
+
     private fun fetchFromYahoo(instrument: Instrument, timeframe: Timeframe): MarketChartData? {
         val url =
             "https://query1.finance.yahoo.com/v8/finance/chart/${instrument.yahooSymbol}" +
@@ -306,6 +430,96 @@ class MarketDataService {
             changePercent = pct,
             isLive = false,
             sourceLabel = "Demo Mode"
+        )
+    }
+
+    fun applyPriceTickToChart(
+        current: MarketChartData,
+        newPrice: Double,
+        isLive: Boolean = current.isLive,
+        sourceLabel: String = current.sourceLabel
+    ): MarketChartData {
+        if (current.candles.isEmpty() || newPrice <= 0.0) return current
+        val nowSec = System.currentTimeMillis() / 1000L
+        val tfSec = current.timeframe.seconds
+        val last = current.candles.last()
+        val lastBucket = last.timestampSec / tfSec
+        val nowBucket = nowSec / tfSec
+
+        val updatedCandles = if (nowBucket > lastBucket && tfSec < 86400L) {
+            val open = last.close
+            val newCandle = Candle(
+                timestampSec = nowSec,
+                open = open,
+                high = max(open, newPrice),
+                low = min(open, newPrice),
+                close = newPrice,
+                volume = 120.0 + Random.nextDouble() * 480.0
+            )
+            (current.candles + newCandle).takeLast(140)
+        } else {
+            val patchedLast = last.copy(
+                high = max(last.high, newPrice),
+                low = min(last.low, newPrice),
+                close = newPrice,
+                volume = last.volume + 45.0 + Random.nextDouble() * 180.0
+            )
+            current.candles.dropLast(1) + patchedLast
+        }
+
+        val change = newPrice - current.previousClose
+        val pct = if (current.previousClose != 0.0) (change / current.previousClose) * 100.0 else 0.0
+
+        return current.copy(
+            candles = updatedCandles,
+            currentPrice = newPrice,
+            change = change,
+            changePercent = pct,
+            isLive = isLive,
+            sourceLabel = sourceLabel,
+            lastUpdatedMillis = System.currentTimeMillis()
+        )
+    }
+
+    fun advanceDemoChartTick(current: MarketChartData): MarketChartData {
+        if (current.candles.isEmpty()) return current
+        val inst = current.instrument
+        val step = max(inst.pipSize * 0.6, current.currentPrice * 0.00018)
+        val anchor = inst.referencePrice
+        val pullToAnchor = ((anchor - current.currentPrice) / max(1e-9, anchor)) * step * 1.4
+        val delta = (Random.nextDouble() - 0.5) * 2.0 * step + pullToAnchor
+        val nextPrice = max(inst.pipSize * 10, current.currentPrice + delta)
+        return applyPriceTickToChart(
+            current = current,
+            newPrice = nextPrice,
+            isLive = false,
+            sourceLabel = "Demo Mode"
+        )
+    }
+
+    fun advanceDemoQuote(quote: MarketQuote, instrument: Instrument): MarketQuote {
+        val step = max(instrument.pipSize * 0.6, quote.price * 0.00018)
+        val pullToAnchor = ((instrument.referencePrice - quote.price) / max(1e-9, instrument.referencePrice)) * step * 1.4
+        val delta = (Random.nextDouble() - 0.5) * 2.0 * step + pullToAnchor
+        val nextPrice = max(instrument.pipSize * 10, quote.price + delta)
+        val prevOpen = quote.price - quote.change
+        val newChange = nextPrice - prevOpen
+        val newPct = if (prevOpen != 0.0) (newChange / prevOpen) * 100.0 else quote.changePercent
+        val newSpark = if (quote.sparkline.isNotEmpty()) {
+            quote.sparkline.dropLast(1) + nextPrice
+        } else {
+            listOf(nextPrice)
+        }
+        return quote.copy(
+            price = nextPrice,
+            change = newChange,
+            changePercent = newPct,
+            high24h = max(quote.high24h, nextPrice),
+            low24h = min(quote.low24h, nextPrice),
+            isLive = false,
+            sourceLabel = "Demo Mode",
+            sparkline = newSpark,
+            updatedAtMillis = System.currentTimeMillis()
         )
     }
 

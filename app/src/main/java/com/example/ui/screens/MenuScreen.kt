@@ -230,8 +230,8 @@ fun MenuScreen(
                         }
                         Text("Market Refresh Interval", style = MaterialTheme.typography.labelMedium, color = tc.textSecondary)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(3, 5, 10, 30).forEach { sec ->
-                                SelectChip("${sec}s", refresh == sec) { refresh = sec }
+                            listOf(1, 3, 5, 10).forEach { sec ->
+                                SelectChip(if (sec == 1) "1s Live" else "${sec}s", refresh == sec) { refresh = sec }
                             }
                         }
                         ToggleLine("Haptic Feedback", haptics) { haptics = it }

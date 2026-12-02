@@ -15,6 +15,7 @@ import com.example.data.local.SavedDrawingEntity
 import com.example.data.local.UserPreferencesState
 import com.example.data.local.WatchlistItemEntity
 import com.example.data.remote.MarketRepository
+import com.example.data.remote.RealtimePriceStream
 import com.example.domain.model.ChartDrawing
 import com.example.domain.model.ChartSettings
 import com.example.domain.model.DrawingTool
@@ -32,6 +33,7 @@ import com.example.domain.smc.SmcAnalysis
 import com.example.domain.smc.SmcAnalyzer
 import com.example.domain.smc.StructureBias
 import com.example.notifications.AlertNotificationManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,6 +47,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 enum class NavTab(val route: String, val label: String) {
@@ -94,6 +97,7 @@ class TradingViewModel @JvmOverloads constructor(
     private val drawingDao = db.drawingDao()
     private val prefsRepo = PreferencesRepository(application)
     private val marketRepo = MarketRepository()
+    private val realtimeStream = RealtimePriceStream()
     private val aiRepo: QuantAiRepository = GeminiRestQuantAiRepository(BuildConfig.GEMINI_API_KEY)
     private val notificationManager = AlertNotificationManager(application)
 
@@ -129,6 +133,7 @@ class TradingViewModel @JvmOverloads constructor(
     init {
         seedWatchlistIfNeeded()
         observeWatchlistAndDrawings()
+        observeRealtimeStream()
         startLivePollingLoop()
         startCountdownTicker()
         loadInitialChart()
@@ -185,19 +190,85 @@ class TradingViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun observeRealtimeStream() {
+        realtimeStream.start()
+        viewModelScope.launch {
+            var lastActiveSmcUpdateMs = 0L
+            realtimeStream.ticks.collect { tick ->
+                val updatedQuote = marketRepo.recordExternalQuoteTick(tick)
+                _quotes.update { it + (tick.symbol to updatedQuote) }
+                _watchlistLoading.value = false
+
+                val currentChart = _chartState.value.chartData
+                if (currentChart != null && currentChart.instrument.symbol == tick.symbol) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastActiveSmcUpdateMs >= 400L) {
+                        lastActiveSmcUpdateMs = now
+                        val patched = marketRepo.applyExternalTickToChart(currentChart, tick)
+                        val smc = withContext(Dispatchers.Default) {
+                            SmcAnalyzer.analyze(patched.candles)
+                        }
+                        if (_chartState.value.activeInstrument.symbol == tick.symbol &&
+                            _chartState.value.activeTimeframe == patched.timeframe
+                        ) {
+                            _chartState.update {
+                                it.copy(chartData = patched, smcAnalysis = smc, isLoading = false)
+                            }
+                        }
+                        evaluateAlerts(tick.symbol, patched.currentPrice, smc)
+                    }
+                } else {
+                    evaluatePriceOnlyAlerts(tick.symbol, tick.price)
+                }
+            }
+        }
+    }
+
     private fun loadInitialChart() {
         refreshActiveChart(forceRefresh = true)
     }
 
     private fun startLivePollingLoop() {
         viewModelScope.launch {
+            var tickCount = 0
             while (isActive) {
-                val intervalSec = preferences.value.refreshIntervalSec.coerceIn(3, 60)
+                val intervalSec = preferences.value.refreshIntervalSec.coerceIn(1, 60)
                 delay(intervalSec * 1000L)
-                refreshActiveChart(forceRefresh = true)
+                tickCount++
+
+                val currentData = _chartState.value.chartData
+                if (currentData == null || tickCount % 30 == 0) {
+                    refreshActiveChart(forceRefresh = true)
+                } else {
+                    val inst = currentData.instrument
+                    val tf = currentData.timeframe
+                    val updated = marketRepo.refreshChartTick(
+                        current = currentData,
+                        probeLive = currentData.isLive || (tickCount % 15 == 0)
+                    )
+                    val smc = withContext(Dispatchers.Default) {
+                        SmcAnalyzer.analyze(updated.candles)
+                    }
+                    if (_chartState.value.activeInstrument.symbol == inst.symbol &&
+                        _chartState.value.activeTimeframe == tf
+                    ) {
+                        _chartState.update {
+                            it.copy(chartData = updated, smcAnalysis = smc, isLoading = false)
+                        }
+                    }
+                    evaluateAlerts(inst.symbol, updated.currentPrice, smc)
+                }
+
                 val syms = _watchlistSymbols.value
                 if (syms.isNotEmpty()) {
-                    refreshWatchlistQuotes(syms)
+                    val hasAnyLive = _quotes.value.values.any { it.isLive }
+                    val shouldFetchRemote = (tickCount % 2 == 0 && hasAnyLive) || (tickCount % 15 == 0)
+                    val map = marketRepo.refreshQuotesTick(syms, fetchRemote = shouldFetchRemote)
+                    _quotes.value = map
+                    _watchlistLoading.value = false
+                    map.forEach { (sym, quote) ->
+                        evaluatePriceOnlyAlerts(sym, quote.price)
+                    }
                 }
             }
         }
@@ -708,5 +779,10 @@ class TradingViewModel @JvmOverloads constructor(
 
     fun dismissBanner() {
         _statusBanner.value = null
+    }
+
+    override fun onCleared() {
+        realtimeStream.close()
+        super.onCleared()
     }
 }
