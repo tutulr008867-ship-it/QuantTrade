@@ -15,25 +15,27 @@ data class Instrument(
     val yahooSymbol: String,
     val decimals: Int,
     val pipSize: Double,
-    val referencePrice: Double
+    val referencePrice: Double,
+    val swissquotePair: String? = null,
+    val cashYahooSymbol: String? = null
 )
 
 object InstrumentCatalog {
     val coreInstruments: List<Instrument> = listOf(
-        Instrument("XAUUSD", "Gold / US Dollar", InstrumentCategory.METALS, "GC=F", 2, 0.10, 2648.50),
-        Instrument("EURUSD", "Euro / US Dollar", InstrumentCategory.FOREX, "EURUSD=X", 5, 0.0001, 1.05420),
-        Instrument("GBPUSD", "British Pound / US Dollar", InstrumentCategory.FOREX, "GBPUSD=X", 5, 0.0001, 1.26840),
-        Instrument("USDJPY", "US Dollar / Japanese Yen", InstrumentCategory.FOREX, "USDJPY=X", 3, 0.01, 151.420),
+        Instrument("XAUUSD", "Gold / US Dollar", InstrumentCategory.METALS, "GC=F", 2, 0.10, 2648.50, swissquotePair = "XAU/USD"),
+        Instrument("EURUSD", "Euro / US Dollar", InstrumentCategory.FOREX, "EURUSD=X", 5, 0.0001, 1.05420, swissquotePair = "EUR/USD"),
+        Instrument("GBPUSD", "British Pound / US Dollar", InstrumentCategory.FOREX, "GBPUSD=X", 5, 0.0001, 1.26840, swissquotePair = "GBP/USD"),
+        Instrument("USDJPY", "US Dollar / Japanese Yen", InstrumentCategory.FOREX, "USDJPY=X", 3, 0.01, 151.420, swissquotePair = "USD/JPY"),
         Instrument("BTCUSD", "Bitcoin / US Dollar", InstrumentCategory.CRYPTO, "BTC-USD", 2, 1.0, 96420.00),
-        Instrument("NAS100", "Nasdaq 100 Index", InstrumentCategory.INDICES, "NQ=F", 2, 0.25, 21145.50),
-        Instrument("US30", "Dow Jones 30 Index", InstrumentCategory.INDICES, "YM=F", 2, 1.0, 44780.00)
+        Instrument("NAS100", "Nasdaq 100 Index", InstrumentCategory.INDICES, "NQ=F", 2, 0.25, 21145.50, cashYahooSymbol = "^NDX"),
+        Instrument("US30", "Dow Jones 30 Index", InstrumentCategory.INDICES, "YM=F", 2, 1.0, 44780.00, cashYahooSymbol = "^DJI")
     )
 
     val extraInstruments: List<Instrument> = listOf(
         Instrument("ETHUSD", "Ethereum / US Dollar", InstrumentCategory.CRYPTO, "ETH-USD", 2, 0.10, 3620.40),
-        Instrument("SPX500", "S&P 500 Index", InstrumentCategory.INDICES, "ES=F", 2, 0.25, 6042.25),
-        Instrument("AUDUSD", "Australian Dollar / USD", InstrumentCategory.FOREX, "AUDUSD=X", 5, 0.0001, 0.64810),
-        Instrument("USDCHF", "US Dollar / Swiss Franc", InstrumentCategory.FOREX, "USDCHF=X", 5, 0.0001, 0.88450),
+        Instrument("SPX500", "S&P 500 Index", InstrumentCategory.INDICES, "ES=F", 2, 0.25, 6042.25, cashYahooSymbol = "^GSPC"),
+        Instrument("AUDUSD", "Australian Dollar / USD", InstrumentCategory.FOREX, "AUDUSD=X", 5, 0.0001, 0.64810, swissquotePair = "AUD/USD"),
+        Instrument("USDCHF", "US Dollar / Swiss Franc", InstrumentCategory.FOREX, "USDCHF=X", 5, 0.0001, 0.88450, swissquotePair = "USD/CHF"),
         Instrument("SOLUSD", "Solana / US Dollar", InstrumentCategory.CRYPTO, "SOL-USD", 2, 0.01, 228.60)
     )
 

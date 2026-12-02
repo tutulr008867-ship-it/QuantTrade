@@ -202,7 +202,12 @@ class TradingViewModel @JvmOverloads constructor(
                 val currentChart = _chartState.value.chartData
                 if (currentChart != null && currentChart.instrument.symbol == tick.symbol) {
                     val now = System.currentTimeMillis()
-                    if (now - lastActiveSmcUpdateMs >= 400L) {
+                    if (!currentChart.isLive) {
+                        if (now - lastActiveSmcUpdateMs >= 3_000L) {
+                            lastActiveSmcUpdateMs = now
+                            refreshActiveChart(forceRefresh = true)
+                        }
+                    } else if (now - lastActiveSmcUpdateMs >= 400L) {
                         lastActiveSmcUpdateMs = now
                         val patched = marketRepo.applyExternalTickToChart(currentChart, tick)
                         val smc = withContext(Dispatchers.Default) {
@@ -244,7 +249,7 @@ class TradingViewModel @JvmOverloads constructor(
                     val tf = currentData.timeframe
                     val updated = marketRepo.refreshChartTick(
                         current = currentData,
-                        probeLive = currentData.isLive || (tickCount % 15 == 0)
+                        probeLive = currentData.isLive || (tickCount % 5 == 0)
                     )
                     val smc = withContext(Dispatchers.Default) {
                         SmcAnalyzer.analyze(updated.candles)
@@ -262,7 +267,7 @@ class TradingViewModel @JvmOverloads constructor(
                 val syms = _watchlistSymbols.value
                 if (syms.isNotEmpty()) {
                     val hasAnyLive = _quotes.value.values.any { it.isLive }
-                    val shouldFetchRemote = (tickCount % 2 == 0 && hasAnyLive) || (tickCount % 15 == 0)
+                    val shouldFetchRemote = (tickCount % 2 == 0 && hasAnyLive) || (tickCount % 5 == 0)
                     val map = marketRepo.refreshQuotesTick(syms, fetchRemote = shouldFetchRemote)
                     _quotes.value = map
                     _watchlistLoading.value = false
@@ -333,16 +338,27 @@ class TradingViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             val data = marketRepo.getChartData(inst, tf, forceRefresh = forceRefresh)
             val smc = SmcAnalyzer.analyze(data.candles)
-            // Ignore stale response if user switched instrument/timeframe mid-flight
-            if (_chartState.value.activeInstrument.symbol == inst.symbol &&
-                _chartState.value.activeTimeframe == tf
+            // Ignore stale response if user switched instrument/timeframe mid-flight,
+            // and avoid downgrading an already-live chart on a brief background refresh glitch
+            val current = _chartState.value
+            if (current.activeInstrument.symbol == inst.symbol &&
+                current.activeTimeframe == tf
             ) {
-                _chartState.update {
-                    it.copy(
-                        chartData = data,
-                        smcAnalysis = smc,
-                        isLoading = false
-                    )
+                val existingChart = current.chartData
+                val keepExistingLive = !data.isLive &&
+                    existingChart != null &&
+                    existingChart.instrument.symbol == inst.symbol &&
+                    existingChart.timeframe == tf &&
+                    existingChart.isLive &&
+                    System.currentTimeMillis() - existingChart.lastUpdatedMillis <= 15_000L
+                if (!keepExistingLive) {
+                    _chartState.update {
+                        it.copy(
+                            chartData = data,
+                            smcAnalysis = smc,
+                            isLoading = false
+                        )
+                    }
                 }
             }
             evaluateAlerts(inst.symbol, data.currentPrice, smc)

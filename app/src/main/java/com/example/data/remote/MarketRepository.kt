@@ -56,6 +56,9 @@ class MarketRepository(
             }
         }
         if (wsRecent != null) {
+            if (!current.isLive) {
+                return getChartData(inst, current.timeframe, forceRefresh = true)
+            }
             val updated = service.applyPriceTickToChart(
                 current = current,
                 newPrice = wsRecent.price,
@@ -67,6 +70,10 @@ class MarketRepository(
         }
 
         val liveTick = if (probeLive) service.fetchLatestLivePrice(inst) else null
+        if (liveTick != null && !current.isLive) {
+            return getChartData(inst, current.timeframe, forceRefresh = true)
+        }
+
         val updated = if (liveTick != null) {
             service.applyPriceTickToChart(
                 current = current,
@@ -107,24 +114,22 @@ class MarketRepository(
 
     suspend fun recordExternalQuoteTick(tick: LiveTick): MarketQuote {
         return mutex.withLock {
-            val existing = quoteCache[tick.symbol]
-            val inst = InstrumentCatalog.find(tick.symbol)
-            val prevPrice = existing?.price ?: tick.price
-            val baseOpen = existing?.let { it.price - it.change } ?: tick.price
+            val liveExisting = quoteCache[tick.symbol]?.takeIf { it.isLive }
+            val baseOpen = liveExisting?.let { it.price - it.change } ?: tick.price
             val change = tick.change ?: (tick.price - baseOpen)
             val changePct = tick.changePercent
                 ?: if (baseOpen != 0.0) (change / baseOpen) * 100.0 else 0.0
-            val spark = existing?.sparkline?.let {
+            val spark = liveExisting?.sparkline?.let {
                 if (it.isNotEmpty()) it.dropLast(1) + tick.price else listOf(tick.price)
-            } ?: listOf(prevPrice, tick.price)
+            } ?: listOf(tick.price)
 
             val updated = MarketQuote(
                 symbol = tick.symbol,
                 price = tick.price,
                 change = change,
                 changePercent = changePct,
-                high24h = max(tick.high24h ?: tick.price, existing?.high24h ?: tick.price),
-                low24h = min(tick.low24h ?: tick.price, existing?.low24h ?: tick.price),
+                high24h = max(tick.high24h ?: tick.price, liveExisting?.high24h ?: tick.price),
+                low24h = min(tick.low24h ?: tick.price, liveExisting?.low24h ?: tick.price),
                 isLive = true,
                 sourceLabel = tick.sourceLabel,
                 sparkline = spark,
@@ -204,6 +209,9 @@ class MarketRepository(
         val high24h = chart.candles.takeLast(96).maxOfOrNull { it.high } ?: chart.currentPrice
         val low24h = chart.candles.takeLast(96).minOfOrNull { it.low } ?: chart.currentPrice
         val existing = quoteCache[chart.instrument.symbol]
+        if (existing != null && existing.isLive && !chart.isLive) {
+            return
+        }
         if (existing != null && existing.isLive && existing.sourceLabel.contains("WS") &&
             System.currentTimeMillis() - existing.updatedAtMillis <= 2_500L
         ) {
