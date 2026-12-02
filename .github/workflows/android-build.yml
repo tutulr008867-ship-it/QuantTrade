@@ -39,6 +39,9 @@ jobs:
       - name: Prepare debug keystore and environment
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
@@ -46,6 +49,11 @@ jobs:
           fi
           if [ -n "$GEMINI_API_KEY" ]; then
             echo "GEMINI_API_KEY=$GEMINI_API_KEY" > .env
+          fi
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "HAS_RELEASE_SECRETS=true" >> "$GITHUB_ENV"
+          else
+            echo "HAS_RELEASE_SECRETS=false" >> "$GITHUB_ENV"
           fi
 
       - name: Run unit and Robolectric tests
@@ -70,7 +78,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Build signed Release APK & AAB (when release secrets are set)
-        if: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+        if: env.HAS_RELEASE_SECRETS == 'true'
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -81,7 +89,7 @@ jobs:
           ./gradlew assembleRelease bundleRelease --no-daemon
 
       - name: Upload Release artifacts
-        if: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
+        if: env.HAS_RELEASE_SECRETS == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: quanttrade-release-artifacts
