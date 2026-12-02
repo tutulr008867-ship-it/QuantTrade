@@ -40,7 +40,7 @@ jobs:
           if [ -z "$SDKMANAGER" ]; then
             echo "Installing Android command-line tools..."
             mkdir -p "$SDK_ROOT/cmdline-tools"
-            curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
             unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
             rm -rf "$SDK_ROOT/cmdline-tools/latest"
             mv /tmp/cmdline-tools-extract/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
@@ -49,7 +49,12 @@ jobs:
           fi
 
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
+          "$SDKMANAGER" --install "cmdline-tools;latest" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+          LATEST_SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$LATEST_SDKMANAGER" ]; then
+            SDKMANAGER="$LATEST_SDKMANAGER"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
           "$SDKMANAGER" --install "platforms;android-36.1" || true
 
       - name: Set up Gradle
@@ -93,11 +98,14 @@ jobs:
             echo "HAS_RELEASE_SECRETS=false" >> "$GITHUB_ENV"
           fi
 
-      - name: Run unit and Robolectric tests
-        run: $GRADLE_CMD testDebugUnitTest --no-daemon --stacktrace
-
       - name: Build Debug APK
-        run: $GRADLE_CMD assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          if ! $GRADLE_CMD assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/build-debug.log; then
+            ERR_SUMMARY="$(grep -E 'FAILURE:|What went wrong:|> .*|Execution failed for task|e: ' /tmp/build-debug.log | tail -n 12 | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')"
+            echo "::error::assembleDebug failed: ${ERR_SUMMARY:-Check build log}"
+            exit 1
+          fi
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v6
@@ -105,6 +113,15 @@ jobs:
           name: quanttrade-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Run unit and Robolectric tests
+        run: |
+          set -o pipefail
+          if ! $GRADLE_CMD testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee /tmp/test-debug.log; then
+            ERR_SUMMARY="$(grep -E 'FAILURE:|What went wrong:|> .*|FAILED|Execution failed for task|e: ' /tmp/test-debug.log | tail -n 15 | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')"
+            echo "::error::testDebugUnitTest failed: ${ERR_SUMMARY:-Check test log}"
+            exit 1
+          fi
 
       - name: Upload test reports
         if: always()
