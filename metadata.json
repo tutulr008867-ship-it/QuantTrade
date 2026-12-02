@@ -1,0 +1,6 @@
+{
+  "name": "QuantTrade",
+  "description": "AI-powered trading terminal with interactive Smart Money Concepts candlestick charts, real-time market watchlists, price and indicator alerts, and the Quant AI chart analyst.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

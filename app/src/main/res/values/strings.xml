@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">QuantTrade</string>
+    <string name="nav_watchlist">Watchlist</string>
+    <string name="nav_chart">Chart</string>
+    <string name="nav_quant">Quant</string>
+    <string name="nav_alerts">Alerts</string>
+    <string name="nav_menu">Menu</string>
+    <string name="quant_ask_hint">Ask Quant anything</string>
+    <string name="quant_try_chart">Try My Chart</string>
+    <string name="quant_analyze_chart">Analyze My Chart</string>
+    <string name="quant_secrets_notice">Add GEMINI_API_KEY in AI Studio Secrets for live Gemini inference. Current analysis uses your real active chart levels.</string>
+    <string name="quant_disclaimer">Educational technical analysis only — not financial advice or a guaranteed trading prediction.</string>
+    <string name="demo_mode_badge">DEMO MODE</string>
+    <string name="live_mode_badge">LIVE</string>
+    <string name="notification_channel_name">Price &amp; SMC Alerts</string>
+    <string name="notification_channel_desc">Notifications for triggered price levels and Smart Money Concept signals</string>
+</resources>
